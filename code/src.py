@@ -5,6 +5,8 @@ import streamlit as st
 from scipy import stats
 import statsmodels.api as sm
 from statsmodels.formula.api import ols
+import matplotlib.pyplot as plt
+from matplotlib.colors import LinearSegmentedColormap
 
 st.set_page_config(page_title="Grocery Price Comparison", layout="wide")
 
@@ -288,7 +290,6 @@ price_table = known.pivot_table(index="product_name", columns="store_name",
 st.dataframe(price_table, width="stretch")
 
 # Price index: store's median price ÷ that product's median across stores
-# Price index: store's median price ÷ that product's median across stores
 prod_store = known.groupby(["product_name", "category", "store_name"])["unit_price"].median().reset_index()
 prod_store["price_index"] = prod_store["unit_price"] / prod_store.groupby("product_name")["unit_price"].transform("median")
 
@@ -347,8 +348,7 @@ st.write("## Statistical Analysis & Hypothesis Testing")
 ALPHA = 0.05
 
 st.write("## STATISTICAL ANALYSIS")
-st.write(f"All tests use a significance level of α = {ALPHA}.")
-
+st.write(f"All tests use a significance level of α = 0.05.")
 
 # Test 1: Friedman test (Q1)
 st.write("### Test 1: Do stores charge different prices for the same products? (Friedman test)")
@@ -503,6 +503,223 @@ else:
 #Clear labels and captions
 #Interpretation of every figure
 #Visualizations should support the project’s conclusions rather than simply displaying data.
+
+st.write("## FIGURES")
+
+BLUE = "#257de0"
+RED = "#ec4647"
+GRAY = "#8a8a8a"
+TEXT = "#191919"
+
+# Folder to save every figure as a PNG for the report
+FIG_DIR = BASE_DIR / "figures"
+FIG_DIR.mkdir(exist_ok=True)
+
+
+def style(ax, grid_axis="x"):
+    """Clean, consistent look for every figure."""
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.spines[["left", "bottom"]].set_color("#c2c2c2")
+    ax.tick_params(colors="#444444", labelsize=9)
+    ax.grid(axis=grid_axis, color="#e7e7e7", linewidth=0.8)
+    ax.set_axisbelow(True)
+
+
+def show(fig, filename):
+    """Display in Streamlit, save to the figures folder, and free the memory."""
+    fig.tight_layout()
+    fig.savefig(FIG_DIR / filename, dpi=200, bbox_inches="tight")
+    st.pyplot(fig)
+    plt.close(fig)
+
+fig_data = known.copy()
+fig_data["price_index_row"] = (
+    fig_data["unit_price"] / fig_data.groupby("product_name")["unit_price"].transform("median")
+)
+
+st.write("### Figure 1: Products are spread evenly across all aisles")
+aisle_counts = pd.crosstab(df["product_name"], df["aisle"])
+
+fig, ax = plt.subplots(figsize=(10, 7))
+im = ax.imshow(aisle_counts.values, cmap="Blues", aspect="auto")
+ax.set_xticks(range(len(aisle_counts.columns)), aisle_counts.columns, rotation=40, ha="right")
+ax.set_yticks(range(len(aisle_counts.index)), aisle_counts.index)
+ax.set_xlabel("Aisle (original column)")
+ax.set_ylabel("Product")
+ax.set_title("Rows per product in each aisle", loc="left", fontsize=12, color=TEXT)
+for spine in ax.spines.values():
+    spine.set_visible(False)
+fig.colorbar(im, ax=ax, label="Rows", shrink=0.8)
+show(fig, "fig1_aisle_check.png")
+
+st.caption(
+    "Figure 1. Number of rows for each product in each aisle of the original data. "
+    "Darker cells mean more rows."
+)
+max_share = (aisle_counts.max(axis=1) / aisle_counts.sum(axis=1)).max()
+st.write(
+    f"**Interpretation:** If each product belonged to one aisle, every row would have one dark cell "
+    f"and the rest empty. Instead every product appears in every aisle, and no product has more than "
+    f"{max_share:.0%} of its rows in a single aisle. This shows the aisle column is random, which "
+    "is why the analysis uses product-based categories instead."
+)
+
+st.write("### Figure 2: How much does the price of each product vary?")
+product_order = (
+    fig_data.groupby("product_name")["unit_price"].median().sort_values().index.tolist()
+)
+
+fig, ax = plt.subplots(figsize=(10, 7))
+ax.boxplot(
+    [fig_data.loc[fig_data["product_name"] == p, "unit_price"] for p in product_order],
+    orientation="horizontal",
+    tick_labels=product_order,
+    patch_artist=True,
+    widths=0.6,
+    boxprops=dict(facecolor=BLUE, edgecolor=BLUE),
+    medianprops=dict(color="white", linewidth=2),
+    whiskerprops=dict(color=BLUE),
+    capprops=dict(color=BLUE),
+    flierprops=dict(marker="o", markersize=4, markerfacecolor=BLUE, markeredgecolor="white"),
+)
+ax.set_xlabel("Unit price ($)")
+ax.set_ylabel("Product")
+ax.set_title("Unit price distribution by product", loc="left", fontsize=12, color=TEXT)
+style(ax, grid_axis="x")
+show(fig, "fig2_price_spread.png")
+
+st.caption(
+    "Figure 2. Distribution of unit prices for each product across all stores. "
+    "The box covers the middle 50% of prices, the white line is the median, "
+    "and the whiskers show the typical range. Products are sorted by median price."
+)
+spread = fig_data.groupby("product_name")["unit_price"].agg(lambda s: s.quantile(0.75) - s.quantile(0.25))
+st.write(
+    f"**Interpretation:** The middle 50% of prices for a single product spans between "
+    f"${spread.min():.2f} and ${spread.max():.2f}, depending on the product. "
+    "When the boxes overlap heavily and are wide, the same product is sold at very different prices, "
+    "even before comparing stores. This large variation within each product is the background noise "
+    "that any store difference has to stand out from."
+)
+
+st.write("### Figure 3: Is any store more expensive than typical?")
+store_ci = (
+    fig_data.groupby("store_name")["price_index_row"]
+    .agg(mean="mean", sd="std", n="count")
+    .sort_values("mean")                      
+    .reset_index()
+)
+store_ci["low"] = store_ci["mean"] - 1.96 * store_ci["sd"] / store_ci["n"] ** 0.5
+store_ci["high"] = store_ci["mean"] + 1.96 * store_ci["sd"] / store_ci["n"] ** 0.5
+store_ci["position"] = store_ci.apply(
+    lambda r: "Above typical" if r["low"] > 1 else ("Below typical" if r["high"] < 1 else "Not different"),
+    axis=1,
+)
+colors = {"Below typical": BLUE, "Not different": GRAY, "Above typical": RED}
+
+fig, ax = plt.subplots(figsize=(10, 5))
+y = range(len(store_ci))
+ax.hlines(y, store_ci["low"], store_ci["high"], color=GRAY, linewidth=2)
+for label, color in colors.items():
+    mask = store_ci["position"] == label
+    if mask.any():
+        ax.scatter(store_ci.loc[mask, "mean"], [i for i, m in zip(y, mask) if m],
+                   s=80, color=color, zorder=3, label=label, edgecolor="white", linewidth=1.5)
+ax.axvline(1, color=GRAY, linestyle="--", linewidth=1)
+ax.set_yticks(list(y), store_ci["store_name"])
+ax.set_xlabel("Average price index (1 = typical price)")
+ax.set_title("Average price index by store, with 95% confidence intervals",
+             loc="left", fontsize=12, color=TEXT)
+ax.legend(title="Compared with typical", frameon=False, loc="upper left",
+          bbox_to_anchor=(1.01, 1), fontsize=9)
+style(ax, grid_axis="x")
+show(fig, "fig3_store_price_index.png")
+
+st.caption(
+    "Figure 3. Average price index for each store, with 95% confidence intervals. "
+    "The price index divides each price by that product's typical (median) price, "
+    "so stores are compared on the same products. The dashed line at 1 is the typical price. "
+    "Stores are sorted from most expensive (top) to cheapest (bottom)."
+)
+store_order = store_ci["store_name"].tolist()[::-1] 
+above = store_ci.loc[store_ci["position"] == "Above typical", "store_name"].tolist()
+below = store_ci.loc[store_ci["position"] == "Below typical", "store_name"].tolist()
+if not above and not below:
+    st.write(
+        "**Interpretation:** Every store's confidence interval crosses the dashed line at 1, so no "
+        "store is clearly more or less expensive than typical. This supports the statistical tests: "
+        "the differences between stores are within what random variation would produce."
+    )
+else:
+    parts = []
+    if above:
+        parts.append(f"clearly more expensive than typical: {', '.join(above)}")
+    if below:
+        parts.append(f"clearly cheaper than typical: {', '.join(below)}")
+    st.write(
+        "**Interpretation:** Stores whose interval does not cross the dashed line differ from the "
+        f"typical price. These are {'; '.join(parts)}. The remaining stores are not clearly different."
+    )
+
+st.write("### Figure 4: Is a store expensive in every category, or only some?")
+heat = fig_data.pivot_table(
+    index="store_name", columns="category", values="price_index_row", aggfunc="mean"
+)
+heat = heat.loc[store_order]   
+limit = max(abs(heat.values - 1).max(), 0.01)
+diverging = LinearSegmentedColormap.from_list("blue_gray_red", [BLUE, "#efefef", RED])
+
+fig, ax = plt.subplots(figsize=(10, 6))
+im = ax.imshow(heat.values, cmap=diverging, vmin=1 - limit, vmax=1 + limit, aspect="auto")
+ax.set_xticks(range(len(heat.columns)), heat.columns)
+ax.set_yticks(range(len(heat.index)), heat.index)
+for i in range(heat.shape[0]):
+    for j in range(heat.shape[1]):
+        ax.text(j, i, f"{heat.values[i, j]:.2f}", ha="center", va="center", fontsize=10, color=TEXT)
+ax.set_xlabel("Category")
+ax.set_title("Average price index by store and category", loc="left", fontsize=12, color=TEXT)
+for spine in ax.spines.values():
+    spine.set_visible(False)
+fig.colorbar(im, ax=ax, label="Price index (1 = typical)", shrink=0.8)
+show(fig, "fig4_store_category_heatmap.png")
+
+st.caption(
+    "Figure 4. Average price index for each store in each category. Blue is cheaper than typical, "
+    "red is more expensive, and white is close to typical. Stores are sorted from most expensive "
+    "(top) to cheapest (bottom) overall."
+)
+n_categories = heat.shape[1]
+always_above = heat.index[(heat > 1).all(axis=1)].tolist()
+st.write(
+    "**Interpretation:** A consistently expensive store would show red in every cell of its row. "
+    + (f"{', '.join(always_above)} is above typical in all {n_categories} categories. "
+       if always_above else f"No store is above typical in all {n_categories} categories. ")
+    + "Where a row mixes red and blue, that store is expensive in some categories but cheap in others, "
+    "which means its overall ranking hides differences between categories."
+)
+
+st.write("### Figure 5: In which categories do stores differ most?")
+gap_data = (heat.max() - heat.min()).sort_values()   # largest gap at the top of the plot
+
+fig, ax = plt.subplots(figsize=(10, 3.5))
+bars = ax.barh(gap_data.index, gap_data.values, color=BLUE, height=0.55)
+ax.bar_label(bars, labels=[f"{v:.2f}" for v in gap_data.values], padding=4, fontsize=9, color=TEXT)
+ax.set_xlabel("Gap between most and least expensive store (price index)")
+ax.set_title("Price gap between stores, by category", loc="left", fontsize=12, color=TEXT)
+style(ax, grid_axis="x")
+show(fig, "fig5_category_gap.png")
+
+st.caption(
+    "Figure 5. For each category, the difference between the most expensive and the cheapest store's "
+    "average price index. A gap of 0.10 means the most expensive store charges about 10% more, "
+    "relative to typical prices, than the cheapest store."
+)
+st.write(
+    f"**Interpretation:** Stores differ most in {gap_data.index[-1]} (gap {gap_data.iloc[-1]:.2f}) "
+    f"and least in {gap_data.index[0]} (gap {gap_data.iloc[0]:.2f}). Read this together with the "
+    "store × category result from the two-way ANOVA: the gaps only show a real category effect if "
+    "that interaction was statistically significant."
+)
 
 
 #Final Conclusions
