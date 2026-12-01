@@ -39,5 +39,7 @@ Just run with streamlit, please run the ai-assisted.py
 The codes are all connected from there. 
 
 Use: streamlit run code\ai-assisted.py
+
 or
+
 what I used: python -m streamlit run "file location of ai-assisted.py"
